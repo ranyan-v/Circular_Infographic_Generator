@@ -41,6 +41,22 @@ function generateCircularInfographic(configuration) {
         }
     }
 
+    function validateGeneratorFont(fontName, description) {
+        if (typeof fontName === "undefined") {
+            return;
+        }
+        nonEmptyGeneratorString(fontName, description);
+        var fontObject;
+        try {
+            fontObject = app.textFonts.getByName(fontName);
+        } catch (fontLookupError) {
+            throw new Error(description + " was not found: " + fontName);
+        }
+        if (!fontObject || fontObject.name !== fontName) {
+            throw new Error(description + " was not found: " + fontName);
+        }
+    }
+
     function validateGeneratorConfiguration(config) {
         if (!config || typeof config !== "object") {
             throw new Error("A generator configuration is required.");
@@ -83,6 +99,15 @@ function generateCircularInfographic(configuration) {
             "Icon Stroke Width");
         finiteGeneratorNumber(itemAppearance.fontSizePt,
             "Item Label Font Size");
+        if (typeof itemAppearance.maxTextWidthMm !== "undefined") {
+            finiteGeneratorNumber(itemAppearance.maxTextWidthMm,
+                "Maximum Item Label Width");
+            if (itemAppearance.maxTextWidthMm < 0) {
+                throw new Error("Maximum Item Label Width cannot be negative.");
+            }
+        }
+        validateGeneratorFont(itemAppearance.fontName,
+            "Item Label Font");
         finiteGeneratorNumber(itemAppearance.textOffsetMm,
             "Item Label Distance");
         if (itemAppearance.iconDiameterMm <= 0 ||
@@ -116,6 +141,7 @@ function generateCircularInfographic(configuration) {
         }
         validateGeneratorRgb(labelSettings.textColor,
             "Category Label Text Color");
+        validateGeneratorFont(labelSettings.fontName, "Category Label Font");
 
         if (!config.centerCircle ||
             typeof config.centerCircle.enabled !== "boolean") {
@@ -446,7 +472,8 @@ function generateCircularInfographic(configuration) {
                 configuration.innerRadiusMm) / 2,
             radialOffsetMm: configuration.categoryLabels.radialOffsetMm,
             fontSizePt: configuration.categoryLabels.fontSizePt,
-            textColor: configuration.categoryLabels.textColor
+            textColor: configuration.categoryLabels.textColor,
+            fontName: configuration.categoryLabels.fontName
         });
 
         for (categoryIndex = 0; categoryIndex < categoryAllocation.length;

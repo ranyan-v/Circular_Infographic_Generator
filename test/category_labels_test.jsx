@@ -7,6 +7,38 @@
         }
     }
 
+    function selectCategoryLabelTestFont() {
+        var candidateNames = [
+            "ArialMT",
+            "Arial",
+            "Arial-Regular",
+            "Helvetica",
+            "HelveticaNeue",
+            "Calibri",
+            "TimesNewRomanPSMT",
+            "Verdana"
+        ];
+        var candidateIndex;
+        for (candidateIndex = 0; candidateIndex < candidateNames.length;
+            candidateIndex++) {
+            try {
+                var candidateFont = app.textFonts.getByName(
+                    candidateNames[candidateIndex]);
+                if (candidateFont && typeof candidateFont.name === "string" &&
+                    candidateFont.name.length > 0) {
+                    return candidateFont.name;
+                }
+            } catch (candidateLookupError) {
+                // Try the next explicitly approved standard Latin font.
+            }
+        }
+
+        throw new Error("Category label test environment error: none of the " +
+            "approved standard Latin fonts (Arial, Helvetica, Calibri, " +
+            "Times New Roman, or Verdana) is installed. Install one of these " +
+            "fonts and rerun the test.");
+    }
+
     function findCategoryLabelGroup(rootGroup, categoryName) {
         var groupIndex;
         for (groupIndex = 0; groupIndex < rootGroup.groupItems.length;
@@ -72,6 +104,10 @@
             assertCategoryLabel(
                 label.textRange.characterAttributes.size === 11,
                 "configured 11 pt font size should be applied");
+            assertCategoryLabel(
+                label.textRange.characterAttributes.textFont.name ===
+                    labelOptions_2026.fontName,
+                mode + " mode should apply the configured font face");
 
             if (mode === "curved") {
                 assertCategoryLabel(label.kind === TextType.PATHTEXT,
@@ -142,7 +178,8 @@
             categoryArcRadiusMm: radius_2026,
             radialOffsetMm: 5,
             fontSizePt: 11,
-            textColor: [30, 45, 65]
+            textColor: [30, 45, 65],
+            fontName: selectCategoryLabelTestFont()
         };
 
         var coordinateSystemBeforeCurved_2026 = app.coordinateSystem;

@@ -14,6 +14,38 @@
         }
     }
 
+    function selectGeneratorTestFont() {
+        var candidateNames = [
+            "ArialMT",
+            "Arial",
+            "Arial-Regular",
+            "Helvetica",
+            "HelveticaNeue",
+            "Calibri",
+            "TimesNewRomanPSMT",
+            "Verdana"
+        ];
+        var candidateIndex;
+        for (candidateIndex = 0; candidateIndex < candidateNames.length;
+            candidateIndex++) {
+            try {
+                var candidateFont = app.textFonts.getByName(
+                    candidateNames[candidateIndex]);
+                if (candidateFont && typeof candidateFont.name === "string" &&
+                    candidateFont.name.length > 0) {
+                    return candidateFont.name;
+                }
+            } catch (candidateLookupError) {
+                // Try the next explicitly approved standard Latin font.
+            }
+        }
+
+        throw new Error("Generator test environment error: none of the " +
+            "approved standard Latin fonts (Arial, Helvetica, Calibri, " +
+            "Times New Roman, or Verdana) is installed. Install one of these " +
+            "fonts and rerun the test.");
+    }
+
     function findGeneratorLayer(layerCollection, expectedName) {
         var layerIndex;
         for (layerIndex = 0; layerIndex < layerCollection.length;
@@ -74,6 +106,11 @@
         app.coordinateSystem = CoordinateSystem.DOCUMENTCOORDINATESYSTEM;
         var sampleConfiguration_2026 =
             createSampleInfographicConfiguration();
+        var configuredFontName_2026 = selectGeneratorTestFont();
+        sampleConfiguration_2026.itemAppearance.fontName =
+            configuredFontName_2026;
+        sampleConfiguration_2026.categoryLabels.fontName =
+            configuredFontName_2026;
         var layerCountBeforeSuccess_2026 = documentRef_2026.layers.length;
         successfulResult_2026 = generateCircularInfographic(
             sampleConfiguration_2026);
@@ -146,6 +183,11 @@
                 categoryLabelGroup_2026.textFrames[0].contents ===
                     categoryData_2026.name,
                 "category label should preserve its category name");
+            assertInfographicGenerator(
+                categoryLabelGroup_2026.textFrames[0].textRange
+                    .characterAttributes.textFont.name ===
+                        configuredFontName_2026,
+                "generator should pass the category font to curved labels");
 
             var itemCategoryGroup_2026 = findGeneratorGroup(
                 successfulResult_2026.itemsGroup.groupItems,
@@ -175,6 +217,10 @@
                     itemGroup_2026.textFrames[0].typename === "TextFrame" &&
                     itemGroup_2026.textFrames[0].contents === itemData_2026.name,
                     "item icon and text should remain native and editable");
+                assertInfographicGenerator(
+                    itemGroup_2026.textFrames[0].textRange.characterAttributes
+                        .textFont.name === configuredFontName_2026,
+                    "generator should pass the configured item font face");
             }
         }
 
@@ -231,6 +277,65 @@
             originalActiveLayer_2026 && app.coordinateSystem ===
                 CoordinateSystem.DOCUMENTCOORDINATESYSTEM,
             "validation failure should leave active layer and coordinates intact");
+
+        var invalidFontConfigurations_2026 = [];
+        var invalidItemFontConfiguration_2026 =
+            createSampleInfographicConfiguration();
+        invalidItemFontConfiguration_2026.itemAppearance.fontName =
+            "__Missing_Item_Font_For_Generator_Test__";
+        invalidFontConfigurations_2026.push(invalidItemFontConfiguration_2026);
+        var invalidCategoryFontConfiguration_2026 =
+            createSampleInfographicConfiguration();
+        invalidCategoryFontConfiguration_2026.categoryLabels.fontName =
+            "__Missing_Category_Font_For_Generator_Test__";
+        invalidFontConfigurations_2026.push(
+            invalidCategoryFontConfiguration_2026);
+        var invalidFontIndex_2026;
+        for (invalidFontIndex_2026 = 0;
+            invalidFontIndex_2026 < invalidFontConfigurations_2026.length;
+            invalidFontIndex_2026++) {
+            var layersBeforeFontValidation_2026 =
+                documentRef_2026.layers.length;
+            var pageItemsBeforeFontValidation_2026 =
+                documentRef_2026.pageItems.length;
+            var invalidFontResult_2026 = generateCircularInfographic(
+                invalidFontConfigurations_2026[invalidFontIndex_2026]);
+            expectGeneratorFailure(invalidFontResult_2026, "validation");
+            assertInfographicGenerator(documentRef_2026.layers.length ===
+                layersBeforeFontValidation_2026 &&
+                documentRef_2026.pageItems.length ===
+                    pageItemsBeforeFontValidation_2026,
+                "missing fonts must be rejected before creating Illustrator artwork");
+        }
+
+        var invalidWidthConfiguration_2026 =
+            createSampleInfographicConfiguration();
+        invalidWidthConfiguration_2026.itemAppearance.maxTextWidthMm = -1;
+        var layersBeforeWidthValidation_2026 = documentRef_2026.layers.length;
+        var pageItemsBeforeWidthValidation_2026 =
+            documentRef_2026.pageItems.length;
+        var invalidWidthResult_2026 = generateCircularInfographic(
+            invalidWidthConfiguration_2026);
+        expectGeneratorFailure(invalidWidthResult_2026, "validation");
+        assertInfographicGenerator(documentRef_2026.layers.length ===
+            layersBeforeWidthValidation_2026 &&
+            documentRef_2026.pageItems.length === pageItemsBeforeWidthValidation_2026,
+            "negative maximum width must be rejected before artwork creation");
+
+        var invalidFontSizeConfiguration_2026 =
+            createSampleInfographicConfiguration();
+        invalidFontSizeConfiguration_2026.itemAppearance.fontSizePt = 0;
+        var layersBeforeFontSizeValidation_2026 = documentRef_2026.layers.length;
+        var pageItemsBeforeFontSizeValidation_2026 =
+            documentRef_2026.pageItems.length;
+        var invalidFontSizeResult_2026 = generateCircularInfographic(
+            invalidFontSizeConfiguration_2026);
+        expectGeneratorFailure(invalidFontSizeResult_2026, "validation");
+        assertInfographicGenerator(documentRef_2026.layers.length ===
+            layersBeforeFontSizeValidation_2026 &&
+            documentRef_2026.pageItems.length ===
+                pageItemsBeforeFontSizeValidation_2026,
+            "invalid font size must be rejected before artwork creation");
 
         var layerCountBeforeInjectedFailure_2026 =
             documentRef_2026.layers.length;

@@ -184,14 +184,14 @@ function drawCategoryLabels(categoryLayouts, options) {
                     labelRadiusPt, midpointAngle);
                 labelFrame = categoryGroup.textFrames.add();
                 labelFrame.contents = category.name;
-                labelFrame.textRange.characterAttributes.size = fontSizePt;
-                labelFrame.textRange.characterAttributes.fillColor = textColor;
-                labelFrame.textRange.paragraphAttributes.justification =
-                    Justification.CENTER;
                 if (settings.fontName) {
                     labelFrame.textRange.characterAttributes.textFont =
                         app.textFonts.getByName(settings.fontName);
                 }
+                labelFrame.textRange.characterAttributes.size = fontSizePt;
+                labelFrame.textRange.characterAttributes.fillColor = textColor;
+                labelFrame.textRange.paragraphAttributes.justification =
+                    Justification.CENTER;
 
                 // TextFrame.position is its top-left; use the measured frame
                 // bounds to place its visual center on the category midpoint.
@@ -228,14 +228,14 @@ function drawCategoryLabels(categoryLayouts, options) {
                 labelFrame = categoryGroup.textFrames.pathText(textArc);
                 labelFrame.name = "Category Label - " + category.name;
                 labelFrame.contents = category.name;
-                labelFrame.textRange.characterAttributes.size = fontSizePt;
-                labelFrame.textRange.characterAttributes.fillColor = textColor;
-                labelFrame.textRange.paragraphAttributes.justification =
-                    Justification.CENTER;
                 if (settings.fontName) {
                     labelFrame.textRange.characterAttributes.textFont =
                         app.textFonts.getByName(settings.fontName);
                 }
+                labelFrame.textRange.characterAttributes.size = fontSizePt;
+                labelFrame.textRange.characterAttributes.fillColor = textColor;
+                labelFrame.textRange.paragraphAttributes.justification =
+                    Justification.CENTER;
 
                 // Reversing an open path also reverses its default text side.
                 // Toggle polarity with path direction, and again for an

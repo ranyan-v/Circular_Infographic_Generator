@@ -36,6 +36,138 @@ function drawItemLayouts(layoutCategories, options) {
         return color;
     }
 
+    function normalizeItemTextLineBreaks(text) {
+        return String(text).replace(/\r\n|\n|\r/g, "\r");
+    }
+
+    function itemTextWidthPt(textFrame) {
+        var bounds = textFrame.geometricBounds;
+        if (!bounds || bounds.length !== 4 ||
+            typeof bounds[0] !== "number" ||
+            typeof bounds[2] !== "number" ||
+            !isFinite(bounds[0]) || !isFinite(bounds[2])) {
+            throw new Error("Illustrator could not measure an item label.");
+        }
+        return Math.abs(bounds[2] - bounds[0]);
+    }
+
+    function applyItemTextStyle(textFrame, fontObject, fontSizePt,
+        textColor, justification) {
+        var attributes = textFrame.textRange.characterAttributes;
+        if (fontObject !== null) {
+            attributes.textFont = fontObject;
+        }
+        attributes.size = fontSizePt;
+        attributes.fillColor = textColor;
+        textFrame.textRange.paragraphAttributes.justification = justification;
+    }
+
+    function candidateItemTextFits(textFrame, candidate, fontObject,
+        fontSizePt, textColor, justification, maximumWidthPt) {
+        textFrame.contents = candidate;
+        applyItemTextStyle(textFrame, fontObject, fontSizePt, textColor,
+            justification);
+        return itemTextWidthPt(textFrame) <= maximumWidthPt + 0.01;
+    }
+
+    function itemTextCharacterAt(text, index) {
+        var character = text.charAt(index);
+        var firstCode = text.charCodeAt(index);
+        if (firstCode >= 55296 && firstCode <= 56319 &&
+            index + 1 < text.length) {
+            var secondCode = text.charCodeAt(index + 1);
+            if (secondCode >= 56320 && secondCode <= 57343) {
+                character += text.charAt(index + 1);
+                return { text: character, length: 2 };
+            }
+        }
+        return { text: character, length: 1 };
+    }
+
+    function splitLongItemWord(textFrame, word, fontObject, fontSizePt,
+        textColor, justification, maximumWidthPt) {
+        var pieces = [];
+        var piece = "";
+        var index = 0;
+        while (index < word.length) {
+            var nextCharacter = itemTextCharacterAt(word, index);
+            var candidate = piece + nextCharacter.text;
+            if (piece.length > 0 && !candidateItemTextFits(textFrame,
+                candidate, fontObject, fontSizePt, textColor, justification,
+                maximumWidthPt)) {
+                pieces.push(piece);
+                piece = nextCharacter.text;
+            } else {
+                piece = candidate;
+            }
+            index += nextCharacter.length;
+        }
+        if (piece.length > 0) {
+            pieces.push(piece);
+        }
+        return pieces;
+    }
+
+    function wrapItemParagraph(textFrame, paragraph, fontObject, fontSizePt,
+        textColor, justification, maximumWidthPt) {
+        var trimmedParagraph = paragraph.replace(/^\s+|\s+$/g, "");
+        if (trimmedParagraph.length === 0) {
+            return [""];
+        }
+
+        var words = trimmedParagraph.split(/\s+/);
+        var lines = [];
+        var line = "";
+        var wordIndex;
+        for (wordIndex = 0; wordIndex < words.length; wordIndex++) {
+            var word = words[wordIndex];
+            var candidate = (line.length === 0) ? word : line + " " + word;
+            if (candidateItemTextFits(textFrame, candidate, fontObject,
+                fontSizePt, textColor, justification, maximumWidthPt)) {
+                line = candidate;
+            } else {
+                if (line.length > 0) {
+                    lines.push(line);
+                    line = "";
+                }
+
+                if (candidateItemTextFits(textFrame, word, fontObject,
+                    fontSizePt, textColor, justification, maximumWidthPt)) {
+                    line = word;
+                } else {
+                    var wordPieces = splitLongItemWord(textFrame, word,
+                        fontObject, fontSizePt, textColor, justification,
+                        maximumWidthPt);
+                    var pieceIndex;
+                    for (pieceIndex = 0; pieceIndex < wordPieces.length - 1;
+                        pieceIndex++) {
+                        lines.push(wordPieces[pieceIndex]);
+                    }
+                    line = wordPieces.length > 0 ?
+                        wordPieces[wordPieces.length - 1] : "";
+                }
+            }
+        }
+        if (line.length > 0 || lines.length === 0) {
+            lines.push(line);
+        }
+        return lines;
+    }
+
+    function wrapItemText(textFrame, text, fontObject, fontSizePt,
+        textColor, justification, maximumWidthPt) {
+        var paragraphs = normalizeItemTextLineBreaks(text).split("\r");
+        var wrappedParagraphs = [];
+        var paragraphIndex;
+        for (paragraphIndex = 0; paragraphIndex < paragraphs.length;
+            paragraphIndex++) {
+            wrappedParagraphs.push(wrapItemParagraph(textFrame,
+                paragraphs[paragraphIndex], fontObject, fontSizePt,
+                textColor, justification, maximumWidthPt).join("\r"));
+        }
+        return wrappedParagraphs.join("\r");
+    }
+
     function identityText(value) {
         return String(value);
     }
@@ -50,6 +182,9 @@ function drawItemLayouts(layoutCategories, options) {
         3 : settings.textOffsetMm;
     var fontSizePt = (typeof settings.fontSizePt === "undefined") ?
         10 : settings.fontSizePt;
+    var fontName = settings.fontName;
+    var maxTextWidthMm = (typeof settings.maxTextWidthMm === "undefined") ?
+        0 : settings.maxTextWidthMm;
     var iconStrokeChannels =
         (typeof settings.iconStrokeColor === "undefined") ?
             [40, 40, 40] : settings.iconStrokeColor;
@@ -65,10 +200,18 @@ function drawItemLayouts(layoutCategories, options) {
     requireFiniteItemDrawingNumber(iconStrokeWidthMm, "Icon stroke width");
     requireFiniteItemDrawingNumber(textOffsetMm, "Text offset");
     requireFiniteItemDrawingNumber(fontSizePt, "Font size");
+    requireFiniteItemDrawingNumber(maxTextWidthMm,
+        "Maximum text width in millimeters");
     if (iconDiameterMm <= 0 || iconStrokeWidthMm < 0 ||
-        textOffsetMm < 0 || fontSizePt <= 0) {
+        textOffsetMm < 0 || fontSizePt <= 0 || maxTextWidthMm < 0) {
         throw new Error("Icon diameter and font size must be positive; " +
-            "stroke width and text offset cannot be negative.");
+            "stroke width, text offset, and maximum text width cannot be " +
+            "negative.");
+    }
+    if (typeof fontName !== "undefined" &&
+        (typeof fontName !== "string" ||
+            fontName.replace(/^\s+|\s+$/g, "").length === 0)) {
+        throw new Error("Font name must be a non-empty Illustrator font name.");
     }
 
     // Validate layout records before creating Illustrator artwork.
@@ -108,6 +251,18 @@ function drawItemLayouts(layoutCategories, options) {
         throw new Error("Open an Illustrator document before drawing items.");
     }
 
+    var fontObject = null;
+    if (typeof fontName !== "undefined") {
+        try {
+            fontObject = app.textFonts.getByName(fontName);
+        } catch (fontLookupError) {
+            throw new Error("Illustrator font not found: " + fontName);
+        }
+        if (!fontObject || fontObject.name !== fontName) {
+            throw new Error("Illustrator font not found: " + fontName);
+        }
+    }
+
     var previousCoordinateSystem = app.coordinateSystem;
     var rootGroup;
     try {
@@ -121,6 +276,7 @@ function drawItemLayouts(layoutCategories, options) {
         var diameterPt = iconDiameterMm * mmToPoints;
         var strokeWidthPt = iconStrokeWidthMm * mmToPoints;
         var textOffsetPt = textOffsetMm * mmToPoints;
+        var maximumWidthPt = maxTextWidthMm * mmToPoints;
 
         for (categoryIndex = 0; categoryIndex < layoutCategories.length;
             categoryIndex++) {
@@ -162,12 +318,18 @@ function drawItemLayouts(layoutCategories, options) {
 
                 var labelFrame = itemGroup.textFrames.add();
                 labelFrame.name = "Text Label";
-                labelFrame.contents = item.name;
-                labelFrame.textRange.characterAttributes.size = fontSizePt;
-                labelFrame.textRange.characterAttributes.fillColor = textColor;
-                labelFrame.textRange.paragraphAttributes.justification =
-                    (item.side === "right") ?
-                        Justification.LEFT : Justification.RIGHT;
+                var labelJustification = (item.side === "right") ?
+                    Justification.LEFT : Justification.RIGHT;
+                labelFrame.contents = normalizeItemTextLineBreaks(item.name);
+                applyItemTextStyle(labelFrame, fontObject, fontSizePt,
+                    textColor, labelJustification);
+                if (maximumWidthPt > 0) {
+                    labelFrame.contents = wrapItemText(labelFrame,
+                        labelFrame.contents, fontObject, fontSizePt,
+                        textColor, labelJustification, maximumWidthPt);
+                    applyItemTextStyle(labelFrame, fontObject, fontSizePt,
+                        textColor, labelJustification);
+                }
 
                 // position is the text frame's top-left bounding-box point.
                 // Positive Y is upward in this artboard coordinate convention.

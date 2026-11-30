@@ -39,6 +39,43 @@
             " pt");
     }
 
+    function countItemDrawingBreaks(text) {
+        var matches = text.match(/\r/g);
+        return matches ? matches.length : 0;
+    }
+
+    function selectUsableLatinTestFont() {
+        var candidateNames = [
+            "ArialMT",
+            "Arial",
+            "Arial-Regular",
+            "Helvetica",
+            "HelveticaNeue",
+            "Calibri",
+            "TimesNewRomanPSMT",
+            "Verdana"
+        ];
+        var candidateIndex;
+        for (candidateIndex = 0; candidateIndex < candidateNames.length;
+            candidateIndex++) {
+            try {
+                var candidateFont = app.textFonts.getByName(
+                    candidateNames[candidateIndex]);
+                if (candidateFont && typeof candidateFont.name === "string" &&
+                    candidateFont.name.length > 0) {
+                    return candidateFont.name;
+                }
+            } catch (candidateLookupError) {
+                // Try the next explicitly approved standard Latin font.
+            }
+        }
+
+        throw new Error("Item drawing test environment error: none of the " +
+            "approved standard Latin fonts (Arial, Helvetica, Calibri, " +
+            "Times New Roman, or Verdana) is installed. Install Arial or " +
+            "another listed font and rerun the test.");
+    }
+
     function findItemDrawingGroupByName(collection, expectedName) {
         var index;
         for (index = 0; index < collection.length; index++) {
@@ -139,6 +176,16 @@
                     labelFrame.textRange.characterAttributes.size,
                     appearance.fontSizePt,
                     "label should keep the configured font size");
+                assertItemDrawing(typeof labelFrame.textRange.characterAttributes
+                    .textFont.name === "string" &&
+                    labelFrame.textRange.characterAttributes.textFont.name.length > 0,
+                    "label should retain Illustrator's default or configured font");
+                if (appearance.fontName) {
+                    assertItemDrawing(
+                        labelFrame.textRange.characterAttributes.textFont.name ===
+                            appearance.fontName,
+                        "label should use the requested installed font face");
+                }
                 var expectedJustification = (layoutItem.side === "right") ?
                     Justification.LEFT : Justification.RIGHT;
                 assertItemDrawing(
@@ -219,6 +266,205 @@
         app.coordinateSystem = CoordinateSystem.ARTBOARDCOORDINATESYSTEM;
         checkItemDrawingStructure(rootGroup_2026, 2, [3, 3], layout_2026,
             appearance_2026);
+
+        var wrappingFontName_2026 = selectUsableLatinTestFont();
+        var wrappingSource_2026 = [{
+            categoryIndex: 3,
+            name: "Wrapping",
+            startAngle: 0,
+            endAngle: 180,
+            items: [
+                {
+                    itemIndex: 1,
+                    name: "Several short words should wrap within this label.",
+                    manualAngle: 30
+                },
+                {
+                    itemIndex: 2,
+                    name: "First part stays here\nSecond part has many short words to wrap on its own.",
+                    manualAngle: 150
+                },
+                {
+                    itemIndex: 3,
+                    name: "Antidisestablishmentarianism",
+                    manualAngle: 60
+                }
+            ]
+        }];
+        var wrappingLayout_2026 = calculateItemLayout(wrappingSource_2026, {
+            centerXmm: center_2026.x,
+            centerYmm: center_2026.y,
+            itemRadiusMm: 60,
+            itemGapDegrees: 0
+        });
+        var wrappingAppearance_2026 = {
+            iconDiameterMm: 11,
+            iconStrokeWidthMm: 0.6,
+            iconStrokeColor: [35, 74, 120],
+            iconFillColor: [214, 232, 250],
+            textColor: [30, 45, 65],
+            fontName: wrappingFontName_2026,
+            fontSizePt: 12,
+            textOffsetMm: 3,
+            maxTextWidthMm: 22
+        };
+        var wrappingGroup_2026 = drawItemLayouts(wrappingLayout_2026,
+            wrappingAppearance_2026);
+        var wrappingCategoryGroup_2026 = findItemDrawingGroupByName(
+            wrappingGroup_2026.groupItems, "Category 3 - Wrapping");
+        assertItemDrawing(wrappingCategoryGroup_2026 !== null,
+            "wrapping test category should be present");
+        var wrappingMaximumWidthPt_2026 =
+            wrappingAppearance_2026.maxTextWidthMm * 72 / 25.4;
+        var wrappingItemIndex_2026;
+        for (wrappingItemIndex_2026 = 0; wrappingItemIndex_2026 < 3;
+            wrappingItemIndex_2026++) {
+            var wrappingLayoutItem_2026 =
+                wrappingLayout_2026[0].items[wrappingItemIndex_2026];
+            var wrappingItemGroup_2026 = findItemDrawingGroupByName(
+                wrappingCategoryGroup_2026.groupItems,
+                "Item " + String(wrappingItemIndex_2026 + 1) + " - " +
+                    wrappingLayoutItem_2026.name);
+            var wrappingFrame_2026 = wrappingItemGroup_2026.textFrames[0];
+            var wrappingBounds_2026 = wrappingFrame_2026.geometricBounds;
+            var wrappingWidthPt_2026 = Math.abs(
+                wrappingBounds_2026[2] - wrappingBounds_2026[0]);
+            assertItemDrawing(wrappingFrame_2026.typename === "TextFrame" &&
+                wrappingFrame_2026.kind === TextType.POINTTEXT,
+                "wrapped labels should remain editable Point Text");
+            assertItemDrawing(wrappingFrame_2026.textRange.characterAttributes
+                .textFont.name === wrappingFontName_2026,
+                "custom font face should be applied before text measurement");
+            assertItemDrawing(wrappingFrame_2026.textRange.characterAttributes
+                .size === wrappingAppearance_2026.fontSizePt,
+                "configured wrapped-label font size should be applied");
+            assertItemDrawing(wrappingWidthPt_2026 <=
+                wrappingMaximumWidthPt_2026 + 0.5,
+                "rendered label bounds should fit the configured maximum width");
+
+            var wrappingIconBounds_2026 =
+                wrappingItemGroup_2026.pathItems[0].geometricBounds;
+            var wrappingPosition_2026 = wrappingFrame_2026.position;
+            var wrappedLabelWidth_2026 = wrappingFrame_2026.width;
+            var wrappedLabelHeight_2026 = wrappingFrame_2026.height;
+            var expectedWrappedLeft_2026;
+            if (wrappingLayoutItem_2026.side === "right") {
+                expectedWrappedLeft_2026 = wrappingIconBounds_2026[2] +
+                    wrappingAppearance_2026.textOffsetMm * 72 / 25.4;
+            } else {
+                expectedWrappedLeft_2026 = wrappingIconBounds_2026[0] -
+                    wrappingAppearance_2026.textOffsetMm * 72 / 25.4 -
+                    wrappedLabelWidth_2026;
+            }
+            assertItemDrawingNear(wrappingPosition_2026[0],
+                expectedWrappedLeft_2026,
+                "wrapped label should preserve its side-based horizontal gap");
+            assertItemDrawingNear(wrappingPosition_2026[1],
+                ((wrappingIconBounds_2026[1] + wrappingIconBounds_2026[3]) / 2) +
+                    wrappedLabelHeight_2026 / 2,
+                "wrapped label should remain vertically centered on its icon");
+        }
+        var automaticWrapItemGroup_2026 = findItemDrawingGroupByName(
+            wrappingCategoryGroup_2026.groupItems,
+            "Item 1 - Several short words should wrap within this label.");
+        var manualWrapItemGroup_2026 = findItemDrawingGroupByName(
+            wrappingCategoryGroup_2026.groupItems,
+            "Item 2 - First part stays here\nSecond part has many short words to wrap on its own.");
+        var longWordItemGroup_2026 = findItemDrawingGroupByName(
+            wrappingCategoryGroup_2026.groupItems,
+            "Item 3 - Antidisestablishmentarianism");
+        assertItemDrawing(automaticWrapItemGroup_2026 !== null &&
+            manualWrapItemGroup_2026 !== null &&
+            longWordItemGroup_2026 !== null,
+            "all wrapping test item groups should preserve their identities");
+        var automaticallyWrappedText_2026 =
+            automaticWrapItemGroup_2026.textFrames[0].contents;
+        assertItemDrawing(countItemDrawingBreaks(
+            automaticallyWrappedText_2026) > 0,
+            "long prose should wrap automatically at word boundaries");
+        assertItemDrawing(automaticallyWrappedText_2026.replace(/\r/g, " ")
+            .replace(/\s+/g, " ") === wrappingLayout_2026[0].items[0].name,
+            "automatic wrapping should keep complete words and their order");
+        var manuallyWrappedText_2026 =
+            manualWrapItemGroup_2026.textFrames[0].contents;
+        assertItemDrawing(manuallyWrappedText_2026.indexOf(
+            "here\rSecond") >= 0 &&
+            countItemDrawingBreaks(manuallyWrappedText_2026) >= 2,
+            "manual paragraph breaks should be preserved while paragraphs wrap independently");
+        var longWordFrame_2026 =
+            longWordItemGroup_2026.textFrames[0];
+        assertItemDrawing(countItemDrawingBreaks(longWordFrame_2026.contents) > 0 &&
+            longWordFrame_2026.contents.replace(/\r/g, "") ===
+                wrappingLayout_2026[0].items[2].name,
+            "a word wider than the limit should use character-level fallback breaks");
+
+        var unlimitedSource_2026 = [{
+            categoryIndex: 4,
+            name: "Unlimited",
+            startAngle: 0,
+            endAngle: 180,
+            items: [{
+                itemIndex: 1,
+                name: "This long label remains on one line when width is unlimited",
+                manualAngle: 30
+            }]
+        }];
+        var unlimitedLayout_2026 = calculateItemLayout(unlimitedSource_2026, {
+            centerXmm: center_2026.x,
+            centerYmm: center_2026.y,
+            itemRadiusMm: 60,
+            itemGapDegrees: 0
+        });
+        var unlimitedAppearance_2026 = {
+            iconDiameterMm: 11,
+            iconStrokeWidthMm: 0.6,
+            iconStrokeColor: [35, 74, 120],
+            iconFillColor: [214, 232, 250],
+            textColor: [30, 45, 65],
+            fontSizePt: 12,
+            textOffsetMm: 3,
+            maxTextWidthMm: 0
+        };
+        var unlimitedGroup_2026 = drawItemLayouts(unlimitedLayout_2026,
+            unlimitedAppearance_2026);
+        assertItemDrawing(unlimitedGroup_2026.groupItems[0].groupItems[0]
+            .textFrames[0].contents === unlimitedLayout_2026[0].items[0].name,
+            "zero maximum width should leave the label unwrapped");
+
+        var pageItemsBeforeInvalidTextSettings_2026 =
+            activeDocument_2026.pageItems.length;
+        var invalidTextAppearance_2026 = {
+            iconDiameterMm: 11,
+            iconStrokeWidthMm: 0.6,
+            iconStrokeColor: [35, 74, 120],
+            iconFillColor: [214, 232, 250],
+            textColor: [30, 45, 65],
+            fontSizePt: 12,
+            textOffsetMm: 3,
+            maxTextWidthMm: -1
+        };
+        var invalidWidthRejected_2026 = false;
+        try {
+            drawItemLayouts(unlimitedLayout_2026, invalidTextAppearance_2026);
+        } catch (invalidWidthError_2026) {
+            invalidWidthRejected_2026 = true;
+        }
+        assertItemDrawing(invalidWidthRejected_2026 &&
+            activeDocument_2026.pageItems.length ===
+                pageItemsBeforeInvalidTextSettings_2026,
+            "negative maximum width should fail before creating artwork");
+        invalidTextAppearance_2026.maxTextWidthMm = 0;
+        invalidTextAppearance_2026.fontSizePt = 0;
+        var invalidFontSizeRejected_2026 = false;
+        try {
+            drawItemLayouts(unlimitedLayout_2026, invalidTextAppearance_2026);
+        } catch (invalidFontSizeError_2026) {
+            invalidFontSizeRejected_2026 = true;
+        }
+        assertItemDrawing(invalidFontSizeRejected_2026 &&
+            activeDocument_2026.pageItems.length ===
+                pageItemsBeforeInvalidTextSettings_2026,
+            "nonpositive font size should fail before creating artwork");
     } catch (caughtError) {
         testError = caughtError;
     } finally {
@@ -229,7 +475,9 @@
         throw testError;
     }
 
-    alert("Item drawing test completed. Created 2 category groups and 6 " +
-        "item groups with editable icon paths and text labels. Inspect the " +
-        "active artboard for left/right placement and horizontal labels.");
+    alert("Item drawing and text formatting tests completed. Checked default " +
+        "and custom fonts, font size, unlimited width, measured wrapping, " +
+        "manual paragraphs, long-word fallback, text bounds, editability, " +
+        "left/right positioning, and invalid settings. Inspect the active " +
+        "artboard for wrapped label placement.");
 })();
