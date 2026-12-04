@@ -2,8 +2,9 @@
  * Circular Infographic Generator
  * Item Label Layout Optimization
  *
- * Detects item-label bounding-box overlaps and moves automatic item groups
- * radially. Input layout coordinates and all distance settings are in mm;
+ * Detects item-label overlaps with other labels and item icons, then moves
+ * automatic item groups radially. Input layout coordinates and distances
+ * are in millimeters;
  * Illustrator bounds and PageItem.translate offsets are in points; angles
  * are in degrees. Coordinates use the existing artboard convention.
  *
@@ -14,8 +15,9 @@
  *     collisionPaddingMm: optional nonnegative number (default 0),
  *     adjustmentStepMm: optional positive number (default 1),
  *     maxRadialAdjustmentMm: optional nonnegative number (default 10),
- *     maxIterations: optional nonnegative integer (default 100)
+ *     maxIterations: optional nonnegative integer (default 100, hard cap 10)
  * }
+ * Label-to-icon moves use a fixed 5 mm step and a 20 mm radial limit.
  *
  * The returned report contains an adjusted layout, initial collisions,
  * applied adjustments, and final unresolved collisions. This module does not
@@ -23,6 +25,22 @@
  */
 
 function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
+    function directionalStepMm(record, direction, maxAdjustmentMm,
+        stepMm) {
+        var remainingLimit = (direction > 0) ?
+            maxAdjustmentMm - record.radialAdjustmentMm :
+            maxAdjustmentMm + record.radialAdjustmentMm;
+        var amount = Math.min(stepMm, remainingLimit);
+        if (direction < 0) {
+            amount = Math.min(amount,
+                record.radialDistanceMm - 0.000001);
+        }
+        if (amount <= 0) {
+            return 0;
+        }
+        return direction * amount;
+    }
+
     function requireFiniteOptimizerNumber(value, description) {
         if (typeof value !== "number" || !isFinite(value)) {
             throw new Error(description + " must be a finite number.");
@@ -107,19 +125,179 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
         };
     }
 
+    function optimizerRadialTranslation(record, deltaMm, mmToPoints) {
+        var radians = record.angle * Math.PI / 180;
+        return {
+            xPt: deltaMm * mmToPoints * Math.cos(radians),
+            yPt: -deltaMm * mmToPoints * Math.sin(radians)
+        };
+    }
+
+    function translateOptimizerRecord(record, deltaMm, mmToPoints) {
+        if (deltaMm === 0) {
+            return { xPt: 0, yPt: 0, applied: false };
+        }
+        var translation = optimizerRadialTranslation(record, deltaMm,
+            mmToPoints);
+        record.itemGroup.translate(translation.xPt, translation.yPt);
+        translation.applied = true;
+        return translation;
+    }
+
+    function refreshOptimizerBounds(records, paddingPt) {
+        var recordIndex;
+        for (recordIndex = 0; recordIndex < records.length; recordIndex++) {
+            records[recordIndex].bounds = readOptimizerBounds(
+                records[recordIndex].textFrame, paddingPt);
+            records[recordIndex].iconBounds = readOptimizerBounds(
+                records[recordIndex].iconPath, paddingPt);
+        }
+    }
+
+    function measureLiveOptimizerCollisions(records, paddingPt) {
+        refreshOptimizerBounds(records, paddingPt);
+        return measureOptimizerCollisions(records, -1, null, null);
+    }
+
+    function evaluatePairedOptimizerTrial(records, firstIndex, firstDeltaMm,
+        secondIndex, secondDeltaMm, mmToPoints, paddingPt) {
+        var firstTranslation = null;
+        var secondTranslation = null;
+        var trialMeasure;
+        try {
+            firstTranslation = translateOptimizerRecord(
+                records[firstIndex], firstDeltaMm, mmToPoints);
+            if (secondIndex >= 0) {
+                secondTranslation = translateOptimizerRecord(
+                    records[secondIndex], secondDeltaMm, mmToPoints);
+            }
+            trialMeasure = measureLiveOptimizerCollisions(records, paddingPt);
+        } finally {
+            if (secondIndex >= 0 && secondTranslation &&
+                secondTranslation.applied) {
+                records[secondIndex].itemGroup.translate(
+                    -secondTranslation.xPt, -secondTranslation.yPt);
+            }
+            if (firstTranslation && firstTranslation.applied) {
+                records[firstIndex].itemGroup.translate(
+                    -firstTranslation.xPt, -firstTranslation.yPt);
+            }
+            refreshOptimizerBounds(records, paddingPt);
+        }
+        return trialMeasure;
+    }
+
+    function addOptimizerPairCandidate(pairCandidates, seenPairKeys,
+        firstIndex, secondIndex, maximumPairCandidates) {
+        if (firstIndex === secondIndex) {
+            return;
+        }
+        if (secondIndex >= 0 && firstIndex < secondIndex) {
+            var swapIndex = firstIndex;
+            firstIndex = secondIndex;
+            secondIndex = swapIndex;
+        }
+        var pairKey = String(firstIndex) + ":" + String(secondIndex);
+        var pairIndex;
+        for (pairIndex = 0; pairIndex < seenPairKeys.length; pairIndex++) {
+            if (seenPairKeys[pairIndex] === pairKey) {
+                return;
+            }
+        }
+        if (pairCandidates.length >= maximumPairCandidates) {
+            return;
+        }
+        seenPairKeys.push(pairKey);
+        pairCandidates.push({
+            firstIndex: firstIndex,
+            secondIndex: secondIndex
+        });
+    }
+
+    function getRelevantOptimizerPairs(measure, records,
+        maximumPairCandidates) {
+        var pairCandidates = [];
+        var seenPairKeys = [];
+        var participants = [];
+        var collisionIndex;
+        var participantIndex;
+        for (collisionIndex = 0;
+            collisionIndex < measure.collisions.length; collisionIndex++) {
+            var collision = measure.collisions[collisionIndex];
+            var firstIndex = collision.firstRecordIndex;
+            var secondIndex = collision.secondRecordIndex;
+            if (!records[firstIndex].isManual) {
+                participants.push(firstIndex);
+            }
+            if (!records[secondIndex].isManual) {
+                participants.push(secondIndex);
+            }
+            if (!records[firstIndex].isManual &&
+                !records[secondIndex].isManual) {
+                addOptimizerPairCandidate(pairCandidates, seenPairKeys,
+                    firstIndex, secondIndex, maximumPairCandidates);
+            }
+        }
+
+        // Pair only items involved in current conflicts; unrelated infographic
+        // items are never added to the combinatorial search.
+        var uniqueParticipants = [];
+        for (participantIndex = 0; participantIndex < participants.length;
+            participantIndex++) {
+            var participant = participants[participantIndex];
+            var participantSeen = false;
+            var uniqueIndex;
+            for (uniqueIndex = 0; uniqueIndex < uniqueParticipants.length;
+                uniqueIndex++) {
+                if (uniqueParticipants[uniqueIndex] === participant) {
+                    participantSeen = true;
+                    break;
+                }
+            }
+            if (!participantSeen) {
+                uniqueParticipants.push(participant);
+            }
+        }
+        for (participantIndex = 0;
+            participantIndex < uniqueParticipants.length; participantIndex++) {
+            addOptimizerPairCandidate(pairCandidates, seenPairKeys,
+                uniqueParticipants[participantIndex], -1,
+                maximumPairCandidates);
+        }
+        for (participantIndex = 0;
+            participantIndex < uniqueParticipants.length; participantIndex++) {
+            var otherIndex;
+            for (otherIndex = participantIndex + 1;
+                otherIndex < uniqueParticipants.length; otherIndex++) {
+                addOptimizerPairCandidate(pairCandidates, seenPairKeys,
+                    uniqueParticipants[participantIndex],
+                    uniqueParticipants[otherIndex], maximumPairCandidates);
+            }
+        }
+        return pairCandidates;
+    }
+
+    function optimizerPairDeltaIsValid(record, deltaMm) {
+        return Math.abs(record.radialAdjustmentMm + deltaMm) <=
+                20.000001 &&
+            record.radialDistanceMm + deltaMm > 0.000001;
+    }
+
     function measureOptimizerCollisions(records, overrideIndex,
-        overrideBounds) {
+        overrideLabelBounds, overrideIconBounds) {
         var collisions = [];
         var overlapAreaPt2 = 0;
         var firstIndex;
         var secondIndex;
+
+        // Preserve the existing label-to-label ordering and measurement.
         for (firstIndex = 0; firstIndex < records.length; firstIndex++) {
             var firstBounds = (firstIndex === overrideIndex) ?
-                overrideBounds : records[firstIndex].bounds;
+                overrideLabelBounds : records[firstIndex].bounds;
             for (secondIndex = firstIndex + 1;
                 secondIndex < records.length; secondIndex++) {
                 var secondBounds = (secondIndex === overrideIndex) ?
-                    overrideBounds : records[secondIndex].bounds;
+                    overrideLabelBounds : records[secondIndex].bounds;
                 var overlapWidth = Math.min(firstBounds.right,
                     secondBounds.right) - Math.max(firstBounds.left,
                     secondBounds.left);
@@ -129,6 +307,39 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
                 if (overlapWidth > 0 && overlapHeight > 0) {
                     var area = overlapWidth * overlapHeight;
                     collisions.push({
+                        collisionType: "label-label",
+                        firstRecordIndex: firstIndex,
+                        secondRecordIndex: secondIndex,
+                        overlapAreaPt2: area
+                    });
+                    overlapAreaPt2 += area;
+                }
+            }
+        }
+
+        // A label may overlap another item's icon, but its own icon is
+        // intentionally excluded. Icons are tested as bounds only; icon-icon
+        // and category-label collisions are outside this optimizer's scope.
+        for (firstIndex = 0; firstIndex < records.length; firstIndex++) {
+            firstBounds = (firstIndex === overrideIndex) ?
+                overrideLabelBounds : records[firstIndex].bounds;
+            for (secondIndex = 0; secondIndex < records.length;
+                secondIndex++) {
+                if (firstIndex === secondIndex) {
+                    continue;
+                }
+                var secondIconBounds = (secondIndex === overrideIndex) ?
+                    overrideIconBounds : records[secondIndex].iconBounds;
+                overlapWidth = Math.min(firstBounds.right,
+                    secondIconBounds.right) - Math.max(firstBounds.left,
+                    secondIconBounds.left);
+                overlapHeight = Math.min(firstBounds.top,
+                    secondIconBounds.top) - Math.max(firstBounds.bottom,
+                    secondIconBounds.bottom);
+                if (overlapWidth > 0 && overlapHeight > 0) {
+                    area = overlapWidth * overlapHeight;
+                    collisions.push({
+                        collisionType: "label-icon",
                         firstRecordIndex: firstIndex,
                         secondRecordIndex: secondIndex,
                         overlapAreaPt2: area
@@ -144,11 +355,81 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
     }
 
     function scoreIsBetter(candidate, current) {
-        if (candidate.collisions.length < current.collisions.length) {
-            return true;
+        return compareGlobalScores(candidate, current) < 0;
+    }
+
+    function compareGlobalScores(first, second) {
+        if (first.collisions.length < second.collisions.length) {
+            return -1;
         }
-        return candidate.collisions.length === current.collisions.length &&
-            candidate.overlapAreaPt2 < current.overlapAreaPt2 - 0.000001;
+        if (first.collisions.length > second.collisions.length) {
+            return 1;
+        }
+        if (first.overlapAreaPt2 < second.overlapAreaPt2 - 0.000001) {
+            return -1;
+        }
+        if (first.overlapAreaPt2 > second.overlapAreaPt2 + 0.000001) {
+            return 1;
+        }
+        return 0;
+    }
+
+    function addSingleMoveCandidate(candidates, recordIndex,
+        collision, collisionType) {
+        var record = itemRecords[recordIndex];
+        if (record.isManual) {
+            return;
+        }
+        var labelOwnerPriority = (collisionType === "label-label" ||
+            recordIndex === collision.firstRecordIndex) ? 0 : 1;
+        var candidateIndex;
+        for (candidateIndex = 0; candidateIndex < candidates.length;
+            candidateIndex++) {
+            if (candidates[candidateIndex].recordIndex === recordIndex) {
+                if (labelOwnerPriority <
+                    candidates[candidateIndex].labelOwnerPriority) {
+                    candidates[candidateIndex].labelOwnerPriority =
+                        labelOwnerPriority;
+                    candidates[candidateIndex].triggerCollisionType =
+                        collisionType;
+                } else if (labelOwnerPriority ===
+                    candidates[candidateIndex].labelOwnerPriority &&
+                    collisionType === "label-label") {
+                    candidates[candidateIndex].triggerCollisionType =
+                        collisionType;
+                }
+                return;
+            }
+        }
+        candidates.push({
+            recordIndex: recordIndex,
+            labelOwnerPriority: labelOwnerPriority,
+            triggerCollisionType: collisionType
+        });
+    }
+
+    function singleMoveWinsTie(candidate, current) {
+        if (candidate.labelOwnerPriority !== current.labelOwnerPriority) {
+            return candidate.labelOwnerPriority < current.labelOwnerPriority;
+        }
+        var candidateOutward = candidate.radialDeltaMm > 0;
+        var currentOutward = current.radialDeltaMm > 0;
+        if (candidateOutward !== currentOutward) {
+            return candidateOutward;
+        }
+        return candidate.recordIndex < current.recordIndex;
+    }
+
+    function markLabelIconParticipants(measure, records) {
+        var collisionIndex;
+        for (collisionIndex = 0;
+            collisionIndex < measure.collisions.length; collisionIndex++) {
+            var collision = measure.collisions[collisionIndex];
+            if (collision.collisionType === "label-icon") {
+                records[collision.firstRecordIndex].hasLabelIconCollision = true;
+                records[collision.secondRecordIndex].hasLabelIconCollision = true;
+            }
+        }
     }
 
     function makeCollisionReport(collision, records, reason) {
@@ -156,6 +437,7 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
         var second = records[collision.secondRecordIndex];
         var pointsToMm = 25.4 / 72;
         return {
+            collisionType: collision.collisionType,
             firstItem: {
                 categoryIndex: first.categoryIndex,
                 itemIndex: first.itemIndex,
@@ -174,35 +456,24 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
 
     function hasRadialRoom(record, direction, maxAdjustmentMm,
         stepMm) {
-        var remainingLimit = maxAdjustmentMm -
-            Math.abs(record.radialAdjustmentMm);
-        var available = Math.min(stepMm, remainingLimit);
-        if (direction < 0) {
-            available = Math.min(available,
-                record.radialDistanceMm - 0.000001);
-        }
-        return available > 0;
+        return directionalStepMm(record, direction, maxAdjustmentMm,
+            stepMm) !== 0;
     }
 
     function directionOffsetMm(record, direction, maxAdjustmentMm,
         stepMm) {
-        var remainingLimit = maxAdjustmentMm -
-            Math.abs(record.radialAdjustmentMm);
-        var amount = Math.min(stepMm, remainingLimit);
-        if (direction < 0) {
-            amount = Math.min(amount,
-                record.radialDistanceMm - 0.000001);
-        }
-        if (amount <= 0) {
-            return 0;
-        }
-        return direction * amount;
+        return directionalStepMm(record, direction, maxAdjustmentMm,
+            stepMm);
     }
 
     function collisionReason(collision, records, maxAdjustmentMm,
         stepMm, iterationLimitReached) {
         var first = records[collision.firstRecordIndex];
         var second = records[collision.secondRecordIndex];
+        if (collision.collisionType === "label-icon") {
+            maxAdjustmentMm = 20;
+            stepMm = 5;
+        }
         if (first.isManual && second.isManual) {
             return "both-items-manual";
         }
@@ -244,6 +515,11 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
             10 : settings.maxRadialAdjustmentMm;
     var maxIterations = (typeof settings.maxIterations === "undefined") ?
         100 : settings.maxIterations;
+    // Test-only seed is ignored unless explicitly provided by the test file.
+    var testInitialRadialAdjustmentMm =
+        (typeof settings._testInitialRadialAdjustmentMm === "undefined") ?
+            0 : settings._testInitialRadialAdjustmentMm;
+    var acceptedAdjustmentLimit;
 
     requireFiniteOptimizerNumber(collisionPaddingMm,
         "Collision padding in millimeters");
@@ -252,11 +528,16 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
     requireFiniteOptimizerNumber(maxRadialAdjustmentMm,
         "Maximum radial adjustment in millimeters");
     requireFiniteOptimizerNumber(maxIterations, "Iteration limit");
+    requireFiniteOptimizerNumber(testInitialRadialAdjustmentMm,
+        "Test initial radial adjustment");
     if (collisionPaddingMm < 0 || adjustmentStepMm <= 0 ||
         maxRadialAdjustmentMm < 0 || maxIterations < 0 ||
-        Math.floor(maxIterations) !== maxIterations) {
+        Math.floor(maxIterations) !== maxIterations ||
+        Math.abs(testInitialRadialAdjustmentMm) >
+            maxRadialAdjustmentMm + 0.000001) {
         throw new Error("Invalid collision optimization settings.");
     }
+    acceptedAdjustmentLimit = Math.min(maxIterations, 10);
 
     var itemRecords = [];
     var seenCategoryGroupNames = [];
@@ -322,9 +603,14 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
             var itemGroup = findOptimizerGroup(categoryGroup.groupItems,
                 expectedItemName);
             if (!itemGroup || itemGroup.typename !== "GroupItem" ||
-                itemGroup.textFrames.length !== 1) {
+                itemGroup.textFrames.length !== 1 ||
+                itemGroup.pathItems.length !== 1) {
                 throw new Error("Could not find the item group and its single " +
-                    "text label: " + expectedItemName);
+                    "text label and icon: " + expectedItemName);
+            }
+            if (itemGroup.pathItems[0].typename !== "PathItem") {
+                throw new Error("The item icon is not a native path: " +
+                    expectedItemName);
             }
             itemRecords.push({
                 categoryIndex: item.categoryIndex,
@@ -335,10 +621,12 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
                 xMm: item.xMm,
                 yMm: item.yMm,
                 radialDistanceMm: item.radialDistanceMm,
-                radialAdjustmentMm: 0,
+                radialAdjustmentMm: item.isManual ? 0 :
+                    testInitialRadialAdjustmentMm,
                 isManual: item.isManual,
                 itemGroup: itemGroup,
-                textFrame: itemGroup.textFrames[0]
+                textFrame: itemGroup.textFrames[0],
+                iconPath: itemGroup.pathItems[0]
             });
             itemCount++;
         }
@@ -357,14 +645,20 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
         app.coordinateSystem = CoordinateSystem.ARTBOARDCOORDINATESYSTEM;
         var mmToPoints = 72 / 25.4;
         var paddingPt = collisionPaddingMm * mmToPoints;
+        var labelIconAdjustmentStepMm = 5;
+        var labelIconMaxRadialAdjustmentMm = 20;
         var recordIndex;
         for (recordIndex = 0; recordIndex < itemRecords.length;
             recordIndex++) {
             itemRecords[recordIndex].bounds = readOptimizerBounds(
                 itemRecords[recordIndex].textFrame, paddingPt);
+            itemRecords[recordIndex].iconBounds = readOptimizerBounds(
+                itemRecords[recordIndex].iconPath, paddingPt);
         }
 
-        var initialMeasure = measureOptimizerCollisions(itemRecords, -1, null);
+        var initialMeasure = measureOptimizerCollisions(itemRecords, -1,
+            null, null);
+        markLabelIconParticipants(initialMeasure, itemRecords);
         var initialCollisions = [];
         var collisionIndex;
         for (collisionIndex = 0;
@@ -376,80 +670,276 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
 
         var adjustments = [];
         var iterationCount = 0;
+        var pairedSearchInvocationCount = 0;
+        var pairedSearchTrialCount = 0;
+        var pairedAdjustmentCount = 0;
         var stoppedForIterationLimit = false;
         var currentMeasure = initialMeasure;
 
         while (currentMeasure.collisions.length > 0 &&
-            iterationCount < maxIterations) {
+            iterationCount < acceptedAdjustmentLimit) {
             var chosenMove = null;
+            var singleMoveCandidates = [];
             var collisionScanIndex;
 
-            // Pair order is layout order. For a pair of automatic items, try
-            // the later item first; a manual item is never a move candidate.
+            // Gather every automatic item involved in a current collision.
+            // Candidate evaluation below scores each move against all current
+            // collisions, not just the collision that introduced the item.
             for (collisionScanIndex = 0;
-                collisionScanIndex < currentMeasure.collisions.length &&
-                chosenMove === null; collisionScanIndex++) {
+                collisionScanIndex < currentMeasure.collisions.length;
+                collisionScanIndex++) {
                 var collision = currentMeasure.collisions[collisionScanIndex];
-                var candidateRecordIndices = [];
                 var firstRecordIndex = collision.firstRecordIndex;
                 var secondRecordIndex = collision.secondRecordIndex;
-                if (!itemRecords[secondRecordIndex].isManual) {
-                    candidateRecordIndices.push(secondRecordIndex);
-                }
-                if (!itemRecords[firstRecordIndex].isManual) {
-                    candidateRecordIndices.push(firstRecordIndex);
-                }
+                addSingleMoveCandidate(singleMoveCandidates,
+                    firstRecordIndex, collision, collision.collisionType);
+                addSingleMoveCandidate(singleMoveCandidates,
+                    secondRecordIndex, collision, collision.collisionType);
+            }
 
-                var candidateChoice = null;
-                var candidateRecordPosition;
-                for (candidateRecordPosition = 0;
-                    candidateRecordPosition < candidateRecordIndices.length;
-                    candidateRecordPosition++) {
-                    var moveRecordIndex =
-                        candidateRecordIndices[candidateRecordPosition];
-                    var moveRecord = itemRecords[moveRecordIndex];
-                    var directionIndex;
-                    // Outward is the deterministic tie-break preference.
-                    for (directionIndex = 0; directionIndex < 2;
-                        directionIndex++) {
-                        var direction = (directionIndex === 0) ? 1 : -1;
-                        if (!hasRadialRoom(moveRecord, direction,
-                            maxRadialAdjustmentMm, adjustmentStepMm)) {
-                            continue;
-                        }
-                        var radialDeltaMm = directionOffsetMm(moveRecord,
-                            direction, maxRadialAdjustmentMm,
-                            adjustmentStepMm);
-                        var radians = moveRecord.angle * Math.PI / 180;
-                        var deltaXPt = radialDeltaMm * mmToPoints *
-                            Math.cos(radians);
-                        var deltaYPt = -radialDeltaMm * mmToPoints *
-                            Math.sin(radians);
-                        var candidateBounds = translateOptimizerBounds(
-                            moveRecord.bounds, deltaXPt, deltaYPt);
-                        var candidateMeasure = measureOptimizerCollisions(
-                            itemRecords, moveRecordIndex, candidateBounds);
-                        if (scoreIsBetter(candidateMeasure, currentMeasure) &&
-                            (candidateChoice === null ||
-                                scoreIsBetter(candidateMeasure,
-                                    candidateChoice.measure))) {
-                            candidateChoice = {
-                                recordIndex: moveRecordIndex,
-                                radialDeltaMm: radialDeltaMm,
-                                deltaXPt: deltaXPt,
-                                deltaYPt: deltaYPt,
-                                measure: candidateMeasure
-                            };
-                        }
+            var candidateRecordPosition;
+            for (candidateRecordPosition = 0;
+                candidateRecordPosition < singleMoveCandidates.length;
+                candidateRecordPosition++) {
+                var moveCandidate =
+                    singleMoveCandidates[candidateRecordPosition];
+                var moveRecord = itemRecords[moveCandidate.recordIndex];
+                var usesLabelIconLimits = moveRecord.hasLabelIconCollision;
+                var candidateStepMm = usesLabelIconLimits ?
+                    labelIconAdjustmentStepMm : adjustmentStepMm;
+                var candidateLimitMm = usesLabelIconLimits ?
+                    labelIconMaxRadialAdjustmentMm : maxRadialAdjustmentMm;
+                var directionIndex;
+                for (directionIndex = 0; directionIndex < 2;
+                    directionIndex++) {
+                    var direction = (directionIndex === 0) ? 1 : -1;
+                    if (!hasRadialRoom(moveRecord, direction,
+                        candidateLimitMm, candidateStepMm)) {
+                        continue;
                     }
-                }
-                if (candidateChoice !== null) {
-                    chosenMove = candidateChoice;
+                    var radialDeltaMm = directionOffsetMm(moveRecord,
+                        direction, candidateLimitMm, candidateStepMm);
+                    var radians = moveRecord.angle * Math.PI / 180;
+                    var deltaXPt = radialDeltaMm * mmToPoints *
+                        Math.cos(radians);
+                    var deltaYPt = -radialDeltaMm * mmToPoints *
+                        Math.sin(radians);
+                    var candidateBounds = translateOptimizerBounds(
+                        moveRecord.bounds, deltaXPt, deltaYPt);
+                    var candidateIconBounds = translateOptimizerBounds(
+                        moveRecord.iconBounds, deltaXPt, deltaYPt);
+                    var candidateMeasure = measureOptimizerCollisions(
+                        itemRecords, moveCandidate.recordIndex,
+                        candidateBounds, candidateIconBounds);
+                    var candidateMove = {
+                        recordIndex: moveCandidate.recordIndex,
+                        labelOwnerPriority:
+                            moveCandidate.labelOwnerPriority,
+                        radialDeltaMm: radialDeltaMm,
+                        deltaXPt: deltaXPt,
+                        deltaYPt: deltaYPt,
+                        triggerCollisionType:
+                            moveCandidate.triggerCollisionType,
+                        measure: candidateMeasure
+                    };
+                    if (scoreIsBetter(candidateMeasure, currentMeasure) &&
+                        (chosenMove === null ||
+                            scoreIsBetter(candidateMeasure,
+                                chosenMove.measure) ||
+                            (compareGlobalScores(candidateMeasure,
+                                chosenMove.measure) === 0 &&
+                                singleMoveWinsTie(candidateMove, chosenMove)))) {
+                        chosenMove = candidateMove;
+                    }
                 }
             }
 
             if (chosenMove === null) {
-                break;
+                pairedSearchInvocationCount++;
+                var maximumPairCandidates = 30;
+                var relevantPairs = getRelevantOptimizerPairs(currentMeasure,
+                    itemRecords, maximumPairCandidates);
+                var pairDeltas = [5, 10, 15, 20, 0, -5, -10, -15, -20];
+                var maximumPairedTrials = 2500;
+                var chosenPairMove = null;
+                var pairCandidateIndex;
+
+                for (pairCandidateIndex = 0;
+                    pairCandidateIndex < relevantPairs.length;
+                    pairCandidateIndex++) {
+                    var relevantPair = relevantPairs[pairCandidateIndex];
+                    var firstPairRecord =
+                        itemRecords[relevantPair.firstIndex];
+                    var secondPairRecord = (relevantPair.secondIndex >= 0) ?
+                        itemRecords[relevantPair.secondIndex] : null;
+                    var firstDeltaIndex;
+                    for (firstDeltaIndex = 0;
+                        firstDeltaIndex < pairDeltas.length;
+                        firstDeltaIndex++) {
+                        var firstDeltaMm = pairDeltas[firstDeltaIndex];
+                        if (!optimizerPairDeltaIsValid(firstPairRecord,
+                            firstDeltaMm)) {
+                            continue;
+                        }
+                        var secondDeltaStart = (secondPairRecord === null) ?
+                            4 : 0;
+                        var secondDeltaEnd = (secondPairRecord === null) ?
+                            4 : pairDeltas.length - 1;
+                        var secondDeltaIndex;
+                        for (secondDeltaIndex = secondDeltaStart;
+                            secondDeltaIndex <= secondDeltaEnd;
+                            secondDeltaIndex++) {
+                            var secondDeltaMm = (secondPairRecord === null) ?
+                                0 : pairDeltas[secondDeltaIndex];
+                            if (firstDeltaMm === 0 && secondDeltaMm === 0) {
+                                continue;
+                            }
+                            if (secondPairRecord !== null &&
+                                !optimizerPairDeltaIsValid(secondPairRecord,
+                                    secondDeltaMm)) {
+                                continue;
+                            }
+                            if (pairedSearchTrialCount >= maximumPairedTrials) {
+                                break;
+                            }
+                            var pairMeasure = evaluatePairedOptimizerTrial(
+                                itemRecords, relevantPair.firstIndex,
+                                firstDeltaMm, relevantPair.secondIndex,
+                                secondDeltaMm, mmToPoints, paddingPt);
+                            pairedSearchTrialCount++;
+                            if (scoreIsBetter(pairMeasure, currentMeasure) &&
+                                (chosenPairMove === null ||
+                                    scoreIsBetter(pairMeasure,
+                                        chosenPairMove.measure))) {
+                                chosenPairMove = {
+                                    firstIndex: relevantPair.firstIndex,
+                                    firstDeltaMm: firstDeltaMm,
+                                    secondIndex: relevantPair.secondIndex,
+                                    secondDeltaMm: secondDeltaMm,
+                                    measure: pairMeasure
+                                };
+                            }
+                        }
+                        if (pairedSearchTrialCount >= maximumPairedTrials) {
+                            break;
+                        }
+                    }
+                    if (pairedSearchTrialCount >= maximumPairedTrials) {
+                        break;
+                    }
+                }
+
+                if (chosenPairMove === null) {
+                    break;
+                }
+
+                var pairedMeasureBefore = currentMeasure;
+                var pairedMoveItems = [];
+                var pairedFirstRecord =
+                    itemRecords[chosenPairMove.firstIndex];
+                var pairedFirstOldRadius =
+                    pairedFirstRecord.radialDistanceMm;
+                var pairedFirstTranslation = translateOptimizerRecord(
+                    pairedFirstRecord, chosenPairMove.firstDeltaMm,
+                    mmToPoints);
+                var pairedSecondRecord = null;
+                var pairedSecondOldRadius = 0;
+                var pairedSecondTranslation = null;
+                if (chosenPairMove.secondIndex >= 0 &&
+                    chosenPairMove.secondDeltaMm !== 0) {
+                    pairedSecondRecord =
+                        itemRecords[chosenPairMove.secondIndex];
+                    pairedSecondOldRadius =
+                        pairedSecondRecord.radialDistanceMm;
+                    try {
+                        pairedSecondTranslation = translateOptimizerRecord(
+                            pairedSecondRecord, chosenPairMove.secondDeltaMm,
+                            mmToPoints);
+                    } catch (pairedApplyError) {
+                        if (pairedFirstTranslation.applied) {
+                            pairedFirstRecord.itemGroup.translate(
+                                -pairedFirstTranslation.xPt,
+                                -pairedFirstTranslation.yPt);
+                        }
+                        refreshOptimizerBounds(itemRecords, paddingPt);
+                        throw pairedApplyError;
+                    }
+                }
+                pairedFirstRecord.radialDistanceMm +=
+                    chosenPairMove.firstDeltaMm;
+                pairedFirstRecord.radialAdjustmentMm +=
+                    chosenPairMove.firstDeltaMm;
+                var pairedFirstRadians = pairedFirstRecord.angle * Math.PI / 180;
+                pairedFirstRecord.xMm = settings.centerXmm +
+                    pairedFirstRecord.radialDistanceMm *
+                    Math.cos(pairedFirstRadians);
+                pairedFirstRecord.yMm = settings.centerYmm -
+                    pairedFirstRecord.radialDistanceMm *
+                    Math.sin(pairedFirstRadians);
+                if (chosenPairMove.firstDeltaMm !== 0) {
+                    pairedMoveItems.push({
+                        categoryIndex: pairedFirstRecord.categoryIndex,
+                        categoryName: pairedFirstRecord.categoryName,
+                        itemIndex: pairedFirstRecord.itemIndex,
+                        itemName: pairedFirstRecord.name,
+                        angle: pairedFirstRecord.angle,
+                        fromRadialDistanceMm: pairedFirstOldRadius,
+                        toRadialDistanceMm:
+                            pairedFirstRecord.radialDistanceMm,
+                        radialDeltaMm: chosenPairMove.firstDeltaMm,
+                        xMm: pairedFirstRecord.xMm,
+                        yMm: pairedFirstRecord.yMm
+                    });
+                }
+
+                if (pairedSecondRecord !== null) {
+                    pairedSecondRecord.radialDistanceMm +=
+                        chosenPairMove.secondDeltaMm;
+                    pairedSecondRecord.radialAdjustmentMm +=
+                        chosenPairMove.secondDeltaMm;
+                    var pairedSecondRadians =
+                        pairedSecondRecord.angle * Math.PI / 180;
+                    pairedSecondRecord.xMm = settings.centerXmm +
+                        pairedSecondRecord.radialDistanceMm *
+                        Math.cos(pairedSecondRadians);
+                    pairedSecondRecord.yMm = settings.centerYmm -
+                        pairedSecondRecord.radialDistanceMm *
+                        Math.sin(pairedSecondRadians);
+                    pairedMoveItems.push({
+                        categoryIndex: pairedSecondRecord.categoryIndex,
+                        categoryName: pairedSecondRecord.categoryName,
+                        itemIndex: pairedSecondRecord.itemIndex,
+                        itemName: pairedSecondRecord.name,
+                        angle: pairedSecondRecord.angle,
+                        fromRadialDistanceMm: pairedSecondOldRadius,
+                        toRadialDistanceMm:
+                            pairedSecondRecord.radialDistanceMm,
+                        radialDeltaMm: chosenPairMove.secondDeltaMm,
+                        xMm: pairedSecondRecord.xMm,
+                        yMm: pairedSecondRecord.yMm
+                    });
+                }
+
+                refreshOptimizerBounds(itemRecords, paddingPt);
+                currentMeasure = measureOptimizerCollisions(itemRecords, -1,
+                    null, null);
+                markLabelIconParticipants(currentMeasure, itemRecords);
+                adjustments.push({
+                    paired: true,
+                    triggerCollisionType: "paired-search",
+                    collisionCountBefore:
+                        pairedMeasureBefore.collisions.length,
+                    collisionCountAfter:
+                        chosenPairMove.measure.collisions.length,
+                    overlapAreaPt2Before:
+                        pairedMeasureBefore.overlapAreaPt2,
+                    overlapAreaPt2After:
+                        chosenPairMove.measure.overlapAreaPt2,
+                    items: pairedMoveItems
+                });
+                pairedAdjustmentCount++;
+                iterationCount++;
+                continue;
             }
 
             var movedRecord = itemRecords[chosenMove.recordIndex];
@@ -467,6 +957,7 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
                 paddingPt);
 
             adjustments.push({
+                triggerCollisionType: chosenMove.triggerCollisionType,
                 categoryIndex: movedRecord.categoryIndex,
                 categoryName: movedRecord.categoryName,
                 itemIndex: movedRecord.itemIndex,
@@ -486,12 +977,16 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
                 recordIndex++) {
                 itemRecords[recordIndex].bounds = readOptimizerBounds(
                     itemRecords[recordIndex].textFrame, paddingPt);
+                itemRecords[recordIndex].iconBounds = readOptimizerBounds(
+                    itemRecords[recordIndex].iconPath, paddingPt);
             }
-            currentMeasure = measureOptimizerCollisions(itemRecords, -1, null);
+            currentMeasure = measureOptimizerCollisions(itemRecords, -1,
+                null, null);
+            markLabelIconParticipants(currentMeasure, itemRecords);
         }
 
         stoppedForIterationLimit = currentMeasure.collisions.length > 0 &&
-            iterationCount >= maxIterations;
+            iterationCount >= acceptedAdjustmentLimit;
         var unresolvedCollisions = [];
         for (collisionIndex = 0;
             collisionIndex < currentMeasure.collisions.length;
@@ -503,11 +998,45 @@ function optimizeItemLabelCollisions(layoutCategories, itemsGroup, options) {
                     stoppedForIterationLimit)));
         }
 
+        var labelLabelInitialCount = 0;
+        var labelIconInitialCount = 0;
+        for (collisionIndex = 0;
+            collisionIndex < initialMeasure.collisions.length;
+            collisionIndex++) {
+            if (initialMeasure.collisions[collisionIndex].collisionType ===
+                "label-label") {
+                labelLabelInitialCount++;
+            } else {
+                labelIconInitialCount++;
+            }
+        }
+        var labelLabelUnresolvedCount = 0;
+        var labelIconUnresolvedCount = 0;
+        for (collisionIndex = 0;
+            collisionIndex < currentMeasure.collisions.length;
+            collisionIndex++) {
+            if (currentMeasure.collisions[collisionIndex].collisionType ===
+                "label-label") {
+                labelLabelUnresolvedCount++;
+            } else {
+                labelIconUnresolvedCount++;
+            }
+        }
+
         report = {
-            success: unresolvedCollisions.length === 0,
+            success: currentMeasure.collisions.length === 0,
             initialCollisionCount: initialCollisions.length,
+            initialLabelLabelCollisionCount: labelLabelInitialCount,
+            initialLabelIconCollisionCount: labelIconInitialCount,
             unresolvedCollisionCount: unresolvedCollisions.length,
+            unresolvedLabelLabelCollisionCount: labelLabelUnresolvedCount,
+            unresolvedLabelIconCollisionCount: labelIconUnresolvedCount,
             iterations: iterationCount,
+            acceptedAdjustmentCount: iterationCount,
+            pairedSearchInvocationCount: pairedSearchInvocationCount,
+            pairedSearchTrialCount: pairedSearchTrialCount,
+            pairedAdjustmentCount: pairedAdjustmentCount,
+            maximumAcceptedAdjustments: 10,
             detectedCollisions: initialCollisions,
             adjustments: adjustments,
             unresolvedCollisions: unresolvedCollisions,
